@@ -205,14 +205,8 @@ The project includes repeatable demo data so the dashboard can be shown without 
 └── docs/
 ```
 
-## Team
 
-- Akhil Dwivedi
-- _Teammate 2_
-- _Teammate 3_
 
 Medicaps University, Indore. Minor project.
 
-## License
 
-_Add a license (for example MIT) before publishing._

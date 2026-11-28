@@ -1,8 +1,32 @@
 # DevSecOps Pipeline with Automated Vulnerability Scoring (UVS)
 
+## In simple terms
+
+Software teams constantly change their code and rely on lots of other people's code (libraries). Any of it can contain known security holes. Security scanners can find these holes, but they usually produce long, noisy reports, and a list of 200 "issues" does not tell you what to fix first or whether a change is safe to ship.
+
+This project sits between the scanners and the team. Every time a developer proposes a change (a *pull request*), it automatically:
+
+1. runs three security scanners: one on the code itself, one on the libraries it uses, and one on the packaged application;
+2. combines all their results into **one risk score from 0 to 100**; and
+3. posts the result on the pull request as a comment, with a short "fix these first" list. It can also fail the automatic check (the *CI* check) if the risk is too high.
+
+Think of it like a car inspection that gives you one overall grade and a short to-do list, instead of handing you 200 pages of raw test output.
+
+**Why a smarter score?** Most tools only use severity labels like Low, Medium, and High. This project also checks whether attackers are already exploiting a flaw in the real world (CISA's Known Exploited Vulnerabilities list) and how likely exploitation is (a public score called EPSS). A flaw that is being actively attacked is weighted higher than an equally rated one that is only theoretical, so the team spends its time on what matters most.
+
+**What it is useful for:**
+
+- **Developers** get security feedback inside the pull request, before the code is merged, instead of weeks later.
+- **Team leads and reviewers** get a single number, a ranked fix list, and a dashboard showing how risk changes from commit to commit.
+- **Teams** can set a rule such as "do not allow changes above a risk score of 75" to catch risky code before it reaches production.
+
+This is a student demo of that idea, not a finished enterprise product. The limits are listed honestly in [Known limitations](#known-limitations).
+
+## For engineers
+
 This project demonstrates a DevSecOps pipeline that ingests raw scanner output, normalizes it, scores each commit, and visualizes the risk in a dashboard. Findings are weighted using real-world exploit signals (CISA KEV and EPSS), not just raw severity.
 
-> **Status: working demo.** The GitHub Actions workflow was verified end to end on a pull request on November 26, 2026: all four jobs passed and the bot posted the UVS risk report comment (score 50.6, High). The merge-gate logic was also exercised: a run with the threshold set to 40 failed the `Aggregate & Score` check on that same score. The dashboard shows sample data, not live scans, and CI scores are not yet persisted to it.
+> **Status: working demo.** The GitHub Actions workflow was verified end to end on a pull request on November 26, 2026: all four jobs passed and the bot posted the UVS risk report comment (score 50.6, High). The merge-gate logic was also exercised: a run with the threshold set to 40 failed the `Aggregate & Score` check on that same score. The dashboard shows sample data, not live scans, and CI scores are not yet persisted to it. 
 
 <!-- TODO: add real screenshots, then uncomment these lines.
 ![Dashboard screenshot](docs/dashboard.png)

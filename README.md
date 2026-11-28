@@ -2,10 +2,22 @@
 
 This project demonstrates a DevSecOps pipeline that ingests raw scanner output, normalizes it, scores each commit, and visualizes the risk in a dashboard. Findings are weighted using real-world exploit signals (CISA KEV and EPSS), not just raw severity.
 
-> **Status: demo.** The backend and dashboard are tested locally. GitHub Actions has run in this repository before, but the latest observed run failed before scoring; this revised workflow still needs a new GitHub run. The dashboard data is sample data, not live scans. See [Known limitations](#known-limitations).
+> **Status: working demo.** The GitHub Actions workflow was verified end to end on a pull request on November 26, 2026: all four jobs passed and the bot posted the UVS risk report comment (score 50.6, High). The merge-gate logic was also exercised: a run with the threshold set to 40 failed the `Aggregate & Score` check on that same score. The dashboard shows sample data, not live scans, and CI scores are not yet persisted to it.
 
+<!-- TODO: add real screenshots, then uncomment these lines.
 ![Dashboard screenshot](docs/dashboard.png)
-<!-- TODO: add a real screenshot at docs/dashboard.png -->
+![UVS report comment on a pull request](docs/pr-comment.png)
+-->
+
+## Features
+
+- **Unified scoring:** one 0 to 100 risk score per commit from SAST, SCA, and container scan results.
+- **Exploit-aware weighting:** findings are weighted by CISA KEV membership and EPSS probability.
+- **"Fix first" list:** the dashboard ranks the findings that reduce risk the most, and flags which are known exploited.
+- **What-if fix simulator:** shows how the score changes if selected findings are remediated.
+- **PR comment bot:** creates or updates one report comment per pull request with the score, severity, and top items to fix.
+- **Merge gate:** the `Aggregate & Score` check fails when the score reaches the configured threshold.
+- **Dynamic risk badge:** Shields.io-compatible JSON and a live SVG badge.
 
 ## Architecture
 
@@ -19,7 +31,7 @@ flowchart LR
     D --> E
     E --> F[FastAPI backend /v1/scan/submit]
     F --> G[UVS scoring engine]
-    G --> H[SQLite data store]
+    G --> H[(PostgreSQL in Compose, SQLite for local / tests / CI)]
     H --> I[React dashboard]
     G --> J[What-if remediation suggestions]
     G --> K[Badge + risk API]
@@ -28,9 +40,11 @@ flowchart LR
 
 ## Stack
 
-- Backend: FastAPI + SQLAlchemy + SQLite
+- Backend: FastAPI + SQLAlchemy
+- Database: PostgreSQL 16 in Docker Compose; SQLite for local development, tests, and the CI score job
 - Frontend: React + Vite
 - Scanners: Semgrep, OWASP Dependency-Check, Trivy
+- Exploit intelligence: CISA KEV (fetched from CISA, cached for 24 hours) and an offline EPSS snapshot
 - CI/CD: GitHub Actions
 
 ## Quick start (Docker)
@@ -66,7 +80,7 @@ cd backend
 pytest
 ```
 
-The backend suite currently has 75 passing tests covering score submission and retrieval, history, findings breakdown, KEV/EPSS scoring, what-if suggestions, and badges.
+The backend suite currently has 75 passing tests covering score submission and retrieval, history, findings breakdown, KEV/EPSS scoring, what-if suggestions, and badges. There are no automated frontend, PostgreSQL, authentication, or end-to-end GitHub Actions tests; the workflow was verified manually on a real pull request (see below).
 
 ## Scanner commands
 
@@ -85,7 +99,7 @@ trivy image --format json --output trivy.json your-image:tag || true
 
 `|| true` keeps the command from failing on findings, so the pipeline decides pass or fail from the UVS threshold instead of the scanner exit code.
 
-The CI workflow in [.github/workflows/devsecops.yml](.github/workflows/devsecops.yml) starts a temporary local scoring API in the runner, submits scan JSON to `/v1/scan/submit`, and enforces the configured threshold.
+The CI workflow in [.github/workflows/devsecops.yml](.github/workflows/devsecops.yml) starts a temporary local scoring API on the runner (`127.0.0.1:8000`), submits scan JSON to `/v1/scan/submit`, and enforces the configured threshold.
 
 ## Dynamic risk badge
 
@@ -100,59 +114,74 @@ The backend also exposes a live SVG badge at `/v1/badge/{owner}/{repo}.svg` and 
 ## UVS formula
 
 ```text
-Raw Score = (0.35 × SAST_Score) + (0.40 × SCA_Score) + (0.25 × Container_Score)
+Raw Score   = (0.35 × SAST_Score) + (0.40 × SCA_Score) + (0.25 × Container_Score)
 Final Score = min(100, Raw Score × Environment_Multiplier × Delta_Factor)
 ```
 
-Where:
-- SAST score = weighted density of Semgrep findings
-- SCA score = weighted OWASP findings plus mean CVSS blend
-- Container score = weighted Trivy findings
-- Environment multiplier: dev=1.0, staging=1.1, prod=1.3
-- Delta factor: 0.9 when a commit improves versus the previous commit, otherwise 1.0. This rewards remediation: a commit that lowers risk gets a small bonus.
+### Per-finding points
 
-Example:
+Each finding earns points before it is rolled up into a layer score:
 
 ```text
-SAST = 30
-SCA = 60
-Container = 40
-Raw Score = (0.35 × 30) + (0.40 × 60) + (0.25 × 40)
-          = 10.5 + 24 + 10
-          = 44.5
-
-Prod environment: ×1.3
-Previous score higher: delta reward = 0.9
-Final Score = min(100, 44.5 × 1.3 × 0.9)
-            ≈ 52.1
+points = severity_weight × (1 + EPSS_ALPHA × EPSS) × KEV_multiplier
 ```
 
-Risk categories:
-- 0 to 20: Low
-- above 20 to 50: Medium
-- above 50 to 75: High
-- above 75 to 100: Critical
+- **Severity weight:** Critical 10, High 5, Medium 2, Low 1.
+- **EPSS:** the predicted exploitation probability (0 to 1) scales the weight. `EPSS_ALPHA` defaults to `1.0`.
+- **CISA KEV:** if the CVE is in the Known Exploited Vulnerabilities catalog, the weight is multiplied by `1.25` (the default KEV multiplier).
+- EPSS and KEV apply to **OWASP Dependency-Check and Trivy findings only**. Semgrep findings use base severity only, since they are code patterns rather than CVEs.
+- Semgrep severity mapping: `CRITICAL` → Critical, `ERROR` → High, `WARNING` → Medium, `INFO` → Low.
 
-### Per-finding weighting (KEV and EPSS)
+### Layer scores
 
-Before findings are aggregated into the category scores above, each finding is weighted using exploit intelligence:
+- Each layer score is `min(100, total_points / 50 × 100)` (`MAX_FINDING_POINTS = 50`).
+- **SAST score:** from Semgrep findings.
+- **SCA score:** `0.5 × OWASP findings score + 0.5 × min(100, mean CVSS × 10)`.
+- **Container score:** from Trivy findings.
 
-- **CISA KEV:** if the CVE is in the Known Exploited Vulnerabilities catalog, the finding's weight is multiplied by a KEV multiplier (default `1.25`).
-- **EPSS:** the finding's predicted exploitation probability scales its weight, controlled by `EPSS_ALPHA` (default `1.0`).
+### Environment and delta
 
-EPSS values come from an **offline snapshot** (`epss.json`), not a live feed. The reasoning behind the default weights is in the "why these weights" section of [DEMO.md](DEMO.md), and `calibrate_weights.py` can be used to re-tune them. The exact implementation is in `backend/scoring.py`.
+- **Environment multiplier:** dev = 1.0, staging = 1.1, prod = 1.3. The workflow uses prod only on `main`; pull requests are scored as dev.
+- **Delta factor:** 0.9 when the new raw score is lower than the previous commit's stored final score for the same repository, otherwise 1.0. A commit that lowers risk gets a small bonus; regressions are not penalized, and a first scan has no previous score so it uses 1.0.
+
+### Worked example (seeded demo commit `d3f0b10`)
+
+```text
+SAST = 100, SCA = 73.69, Container = 31.5
+Raw Score = (0.35 × 100) + (0.40 × 73.69) + (0.25 × 31.5)
+          = 35 + 29.48 + 7.88
+          ≈ 72.35
+
+Prod environment: ×1.3, delta factor 1.0
+Final Score = min(100, 72.35 × 1.3 × 1.0) ≈ 94.1  (Critical)
+```
+
+### Risk categories
+
+| Score | Category |
+|---|---|
+| 0 to 20 | Low |
+| above 20 to 50 | Medium |
+| above 50 to 75 | High |
+| above 75 to 100 | Critical |
+
+The reasoning behind the default weights is in the "why these weights" section of [DEMO.md](DEMO.md). `calibrate_weights.py` prints a comparison table of scores across weight sets, `EPSS_ALPHA` values, and KEV on or off using the sample data. It helps compare settings but is not a statistical calibration. The exact implementation is in `backend/scoring.py`.
 
 ## GitHub Action setup
 
 1. In **Settings → Secrets and variables → Actions**, add the repository secret `NVD_API_KEY` with an NVD API key. Dependency-Check requires it; the job caches its data directory between runs.
-2. Optionally add the repository variable `RISK_FAIL_THRESHOLD` (defaults to `75`) and `DASHBOARD_URL` (used only in the PR comment and job summary). No deployed scoring service or `SCORING_API_URL` is needed: the score job starts FastAPI on the runner and uses SQLite for that job.
+2. Optionally add the repository variable `RISK_FAIL_THRESHOLD` (defaults to `75`) and `DASHBOARD_URL` (used only in the PR comment and job summary). No deployed scoring service or `SCORING_API_URL` is needed: the score job starts FastAPI on the runner and uses a job-local SQLite database.
 3. Push to `main` or open/update a pull request targeting `main` to run the workflow. It uploads each raw scanner report and a `score-results` artifact containing the score response, complete findings breakdown, and Shields.io badge JSON.
-4. The score job fails when `score >= RISK_FAIL_THRESHOLD`. In **Settings → Branches → Branch protection rules** (or the applicable ruleset), require the `Aggregate & Score` status check to block merges.
+4. The score job fails when `score >= RISK_FAIL_THRESHOLD`. To actually block merges, go to **Settings → Branches → Branch protection rules** (or the applicable ruleset) and require the `Aggregate & Score` status check. **This is not configured on this repository yet**, so a failing check currently does not stop a merge.
 5. On pull requests, the job creates or updates one report comment with the score, severity, and top Fix first items, including whether each is in CISA KEV.
 
 The workflow grants the score job `pull-requests: write` for its built-in `GITHUB_TOKEN`. On fork-originated pull requests GitHub withholds repository secrets, including `NVD_API_KEY`, so Dependency-Check fails explicitly until the scan runs in a context with that secret. GitHub may also limit the comment token on fork PRs.
 
-The Dependency-Check job excludes `.venv`, `node_modules`, `test`, and `tests` paths and disables the network-dependent Sonatype OSS Index analyzer; its NVD analyzer remains enabled. Semgrep explicitly excludes the repository-root `.venv`. Trivy scans only the backend image built from `Dockerfile.backend`, which does not copy the repository-root virtualenv.
+Scanner notes:
+
+- Dependency-Check excludes `.venv`, `node_modules`, `test`, and `tests` paths and runs with `--disableOssIndex` to skip the network-dependent Sonatype OSS Index analyzer; the NVD analyzer stays enabled. It has no retry flag, so an NVD outage or rate limit can fail the job.
+- Semgrep is pinned to Python 3.11 because installing it on Python 3.14 failed while building `pydantic-core`, and it explicitly excludes the repository-root `.venv`.
+- Trivy scans only the backend image built from `Dockerfile.backend`, which does not copy the repository-root virtualenv.
 
 ## Demo data and sample runs
 
@@ -161,22 +190,28 @@ The project includes repeatable demo data so the dashboard can be shown without 
 - Sample seed script: [backend/scripts/post_samples.py](backend/scripts/post_samples.py)
 - Demo guide: [DEMO.md](DEMO.md)
 - Demo data is labeled as sample/demo in the script and in the dashboard footer.
+- The demo commit `d3f0b10` (score 94.1, Critical) is seeded sample data, not a real scan.
+
+## What was verified
+
+- **Backend tests:** `pytest -q backend\tests` passes all 75 tests.
+- **GitHub Actions on a pull request (November 26, 2026):** run [#5](https://github.com/akhild24/devsecops-uvs-pipeline/actions/runs/45823422268) passed all four jobs: SAST (Semgrep), SCA (OWASP Dependency-Check), Container Scan (Trivy), and Aggregate & Score. Total duration was about 1 minute, and 4 artifacts were uploaded.
+- **Scoring in CI:** the score job started the FastAPI engine on the runner, submitted the three scanner reports, posted the UVS risk report comment on the pull request, and produced a score of 50.6 (High).
+- **Merge-gate logic:** with the risk threshold set to 40, the `Aggregate & Score` job failed at the "Enforce risk threshold" step (`UVS score 50.6 meets or exceeds threshold 40`, exit code 1), and a later re-run passed.
+- **Earlier failure, now fixed:** run [#3](https://github.com/akhild24/devsecops-uvs-pipeline/actions/runs/45107080297) (November 23, 2026) failed while installing Semgrep because the runner selected Python 3.14. Pinning Python 3.11, untracking a committed `.venv`, disabling the OSS Index analyzer, adding the NVD key and caches, and scoring inside the job resolved it.
 
 ## Known limitations
 
 - This is a demo project, not a production-grade enterprise platform.
-- The latest observed GitHub Actions run (#3, November 23, 2026) had successful OWASP and Trivy jobs but failed while installing Semgrep: the runner selected Python 3.14, which was incompatible with the installed `pydantic-core` build dependencies. The score job was skipped. This revision pins Python 3.11 for Semgrep and runs scoring in-job, but it has not yet been pushed and rerun on GitHub.
-- The seeded findings are representative sample data, not live scan output from real repositories.
-- Demo CVE IDs use the `CVE-DEMO-*` namespace; the Log4Shell sample uses the real `CVE-2021-44228` identifier to demonstrate KEV matching. None of these are a claim that the sample repositories were scanned.
-- EPSS data is an offline snapshot and is not refreshed automatically.
+- **Branch protection is not configured**, so the merge gate fails the check but does not yet block merges.
+- **CI scores are not persisted to the dashboard.** The CI score job uses a job-local SQLite database at `/tmp/uvs-ci.db`, so the delta factor is always 1.0 in CI and the PR score (for example 50.6) does not appear in the dashboard.
+- **No deduplication:** findings are not deduplicated across tools or within a tool, so the same CVE reported by both OWASP and Trivy is counted twice.
+- **Reachability analysis is not implemented:** a vulnerable dependency is scored whether or not the code calls it.
+- The seeded dashboard data is representative sample data, not live scan output from real repositories. Demo CVE IDs use the `CVE-DEMO-*` namespace; the Log4Shell sample uses the real `CVE-2021-44228` identifier to demonstrate KEV matching. None of these are a claim that the sample repositories were scanned.
+- EPSS data is an offline snapshot (56 CVE entries, dated 2026-11-17) and is not refreshed automatically. KEV data is fetched from CISA and cached for 24 hours.
 - The submit endpoint has no authentication yet.
+- There are no automated frontend, PostgreSQL, authentication, or end-to-end CI tests.
 - The project is intended for teaching and presentation, not large-scale multi-org scanning.
-
-## What was verified
-
-- `pytest -q backend\tests`: 75 backend tests passed after the workflow and documentation changes.
-- The revised workflow YAML parses, and its embedded summary/badge JavaScript passes `node --check`.
-- GitHub Actions run [#3](https://github.com/akhild24/devsecops-uvs-pipeline/actions/runs/45107080297) is a real prior run of the repository workflow: OWASP and Trivy succeeded, Semgrep failed during dependency installation, and scoring did not run. The revised workflow still needs a fresh GitHub-hosted run.
 
 ## Repository layout
 
@@ -205,8 +240,6 @@ The project includes repeatable demo data so the dashboard can be shown without 
 └── docs/
 ```
 
-
+---
 
 Medicaps University, Indore. Minor project.
-
-

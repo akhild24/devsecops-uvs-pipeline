@@ -26,7 +26,7 @@ This is a student demo of that idea, not a finished enterprise product. The limi
 
 This project demonstrates a DevSecOps pipeline that ingests raw scanner output, normalizes it, scores each commit, and visualizes the risk in a dashboard. Findings are weighted using real-world exploit signals (CISA KEV and EPSS), not just raw severity.
 
-> **Status: working demo.** The GitHub Actions workflow was verified end to end on a pull request on November 26, 2026: all four jobs passed and the bot posted the UVS risk report comment (score 50.6, High). The merge-gate logic was also exercised: a run with the threshold set to 40 failed the `Aggregate & Score` check on that same score. The dashboard shows sample data, not live scans, and CI scores are not yet persisted to it. 
+> **Status: working demo.** The GitHub Actions workflow was verified end to end on a pull request on November 26, 2026: all four jobs passed and the bot posted the UVS risk report comment (score 50.6, High). The merge-gate logic was also exercised: a run with the threshold set to 40 failed the `Aggregate & Score` check on that same score, and with branch protection enabled GitHub then blocked the merge. The dashboard shows sample data, not live scans, and CI scores are not yet persisted to it.
 
 <!-- TODO: add real screenshots, then uncomment these lines.
 ![Dashboard screenshot](docs/dashboard.png)
@@ -196,7 +196,7 @@ The reasoning behind the default weights is in the "why these weights" section o
 1. In **Settings → Secrets and variables → Actions**, add the repository secret `NVD_API_KEY` with an NVD API key. Dependency-Check requires it; the job caches its data directory between runs.
 2. Optionally add the repository variable `RISK_FAIL_THRESHOLD` (defaults to `75`) and `DASHBOARD_URL` (used only in the PR comment and job summary). No deployed scoring service or `SCORING_API_URL` is needed: the score job starts FastAPI on the runner and uses a job-local SQLite database.
 3. Push to `main` or open/update a pull request targeting `main` to run the workflow. It uploads each raw scanner report and a `score-results` artifact containing the score response, complete findings breakdown, and Shields.io badge JSON.
-4. The score job fails when `score >= RISK_FAIL_THRESHOLD`. To actually block merges, go to **Settings → Branches → Branch protection rules** (or the applicable ruleset) and require the `Aggregate & Score` status check. **This is not configured on this repository yet**, so a failing check currently does not stop a merge.
+4. The score job fails when `score >= RISK_FAIL_THRESHOLD`. To actually block merges, go to **Settings → Rules → Rulesets** (or Branch protection rules), target the default branch, and require all four status checks: `SAST — Semgrep`, `SCA — OWASP Dependency-Check`, `Container Scan — Trivy`, and `Aggregate & Score`. Requiring all four matters because GitHub can treat a skipped job as passing: if a scanner fails and the score job is skipped, requiring only the score job could let the change through. A ruleset is active on this repository, and its blocking behavior has been verified (see [What was verified](#what-was-verified)).
 5. On pull requests, the job creates or updates one report comment with the score, severity, and top Fix first items, including whether each is in CISA KEV.
 
 The workflow grants the score job `pull-requests: write` for its built-in `GITHUB_TOKEN`. On fork-originated pull requests GitHub withholds repository secrets, including `NVD_API_KEY`, so Dependency-Check fails explicitly until the scan runs in a context with that secret. GitHub may also limit the comment token on fork PRs.
@@ -222,12 +222,12 @@ The project includes repeatable demo data so the dashboard can be shown without 
 - **GitHub Actions on a pull request (November 26, 2026):** run [#5](https://github.com/akhild24/devsecops-uvs-pipeline/actions/runs/45823422268) passed all four jobs: SAST (Semgrep), SCA (OWASP Dependency-Check), Container Scan (Trivy), and Aggregate & Score. Total duration was about 1 minute, and 4 artifacts were uploaded.
 - **Scoring in CI:** the score job started the FastAPI engine on the runner, submitted the three scanner reports, posted the UVS risk report comment on the pull request, and produced a score of 50.6 (High).
 - **Merge-gate logic:** with the risk threshold set to 40, the `Aggregate & Score` job failed at the "Enforce risk threshold" step (`UVS score 50.6 meets or exceeds threshold 40`, exit code 1), and a later re-run passed.
+- **Merge blocking (November 29, 2026):** with a branch ruleset active on the default branch and all four status checks required, a pull request whose score was above the temporarily lowered threshold of 40 failed the `Aggregate & Score` check, and GitHub blocked the merge because a required check had failed. The threshold was then restored to 75.
 - **Earlier failure, now fixed:** run [#3](https://github.com/akhild24/devsecops-uvs-pipeline/actions/runs/45107080297) (November 23, 2026) failed while installing Semgrep because the runner selected Python 3.14. Pinning Python 3.11, untracking a committed `.venv`, disabling the OSS Index analyzer, adding the NVD key and caches, and scoring inside the job resolved it.
 
 ## Known limitations
 
 - This is a demo project, not a production-grade enterprise platform.
-- **Branch protection is not configured**, so the merge gate fails the check but does not yet block merges.
 - **CI scores are not persisted to the dashboard.** The CI score job uses a job-local SQLite database at `/tmp/uvs-ci.db`, so the delta factor is always 1.0 in CI and the PR score (for example 50.6) does not appear in the dashboard.
 - **No deduplication:** findings are not deduplicated across tools or within a tool, so the same CVE reported by both OWASP and Trivy is counted twice.
 - **Reachability analysis is not implemented:** a vulnerable dependency is scored whether or not the code calls it.

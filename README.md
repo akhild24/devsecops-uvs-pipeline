@@ -1,5 +1,8 @@
 # DevSecOps Pipeline with Automated Vulnerability Scoring (UVS)
 
+This project demonstrates a DevSecOps pipeline that ingests raw scanner output, normalizes it, scores each commit, and visualizes the risk in a dashboard. Findings are weighted using real-world exploit signals (CISA KEV and EPSS), not just raw severity. 
+
+Adding this line for checking the gitaction pipeline
 ## In simple terms
 
 Software teams constantly change their code and rely on lots of other people's code (libraries). Any of it can contain known security holes. Security scanners can find these holes, but they usually produce long, noisy reports, and a list of 200 "issues" does not tell you what to fix first or whether a change is safe to ship.

@@ -1,6 +1,8 @@
 # DevSecOps Pipeline with Automated Vulnerability Scoring (UVS)
 
-This project demonstrates a DevSecOps pipeline that ingests raw scanner output, normalizes it, scores each commit, and visualizes the risk in a dashboard. Findings are weighted using real-world exploit signals (CISA KEV and EPSS), not just raw severity.
+This project demonstrates a DevSecOps pipeline that ingests raw scanner output, normalizes it, scores each commit, and visualizes the risk in a dashboard. Findings are weighted using real-world exploit signals (CISA KEV and EPSS), not just raw severity. 
+
+Adding this line for checking the gitaction pipeline
 
 > **Status: demo.** The backend and dashboard are tested locally. GitHub Actions has run in this repository before, but the latest observed run failed before scoring; this revised workflow still needs a new GitHub run. The dashboard data is sample data, not live scans. See [Known limitations](#known-limitations).
 
